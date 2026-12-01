@@ -72,9 +72,11 @@ final class ProbeState {
             result.put("powered", battery != null && battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
             result.put("accessibilityConnected", ProbeAccessibilityService.active != null);
             result.put("exactAlarmAllowed", ((AlarmManager)context.getSystemService(Context.ALARM_SERVICE)).canScheduleExactAlarms());
+            result.put("backgroundLocationGranted",context.checkSelfPermission(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED);
             result.put("hasPinStorage", PinStore.isSaved(context));
             result.put("hasNetworkPermission", false);
             result.put("nativeSchedule", NativeTrialScheduler.status(context));
+            result.put("siteLocation", SiteLocationStore.status(context));
         } catch (Exception ignored) {}
         return result;
     }

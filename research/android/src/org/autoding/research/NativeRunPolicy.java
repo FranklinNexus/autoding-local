@@ -9,6 +9,11 @@ import java.time.ZoneId;
 public final class NativeRunPolicy {
     public static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private NativeRunPolicy() {}
+    /** The office window includes exactly 06:00:00 through 10:00:00. */
+    public static boolean morningWindowOpen(long now) {
+        LocalTime time=Instant.ofEpochMilli(now).atZone(ZONE).toLocalTime();
+        return !time.isBefore(LocalTime.of(6,0)) && !time.isAfter(LocalTime.of(10,0));
+    }
     public static long receiptAt(String date, String time) {
         if (date == null || time == null || !time.matches("\\d{2}:\\d{2}(:\\d{2})?"))
             throw new IllegalArgumentException("receipt-time-invalid");

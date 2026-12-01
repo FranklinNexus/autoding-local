@@ -8,6 +8,8 @@ public class JSONObject {
  public JSONObject(String token){if("{}".equals(token))return;JSONObject s=snapshots.get(token);if(s==null)throw new IllegalArgumentException();for(String k:s.fields.keySet())fields.put(k,copy(s.fields.get(k)));}
  static Object copy(Object v){if(v instanceof JSONObject)return new JSONObject(v.toString());if(v instanceof JSONArray){JSONArray a=new JSONArray();for(Object x:((JSONArray)v).values)a.put(copy(x));return a;}return v;}
  public JSONObject put(String k,Object v){fields.put(k,v);return this;}
+ public Iterator<String> keys(){return fields.keySet().iterator();}
+ public Object opt(String key){return fields.get(key);}
  public boolean has(String k){return fields.containsKey(k);}public boolean isNull(String k){return fields.get(k)==null;}
  public String getString(String k){if(!has(k)||isNull(k))throw new IllegalArgumentException();return String.valueOf(fields.get(k));}
  public String optString(String k){return has(k)&&!isNull(k)?String.valueOf(fields.get(k)):"";}

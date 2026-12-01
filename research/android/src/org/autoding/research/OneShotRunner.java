@@ -28,8 +28,9 @@ public final class OneShotRunner {
     private final boolean checkout;
     private final boolean morning;
     private final boolean scheduled;
+    private final boolean arrivalWindow;
     private final JSONObject evidence;
-    private final long deadline = SystemClock.elapsedRealtime() + 150000;
+    private final long deadline,runBudgetMs;
     private PowerManager.WakeLock wake;
     private boolean finished;
     private long clickedAt;
@@ -43,11 +44,15 @@ public final class OneShotRunner {
         this.context = context.getApplicationContext(); this.id = id;
         this.checkout = checkout; this.evidence = evidence;
         this.scheduled = evidence.has("jobId");
+        this.arrivalWindow = scheduled && evidence.optBoolean("arrivalWindow");
+        // Preserve time for receipt verification after a full indoor location read.
+        this.runBudgetMs=scheduled?180000L:150000L;
+        this.deadline=SystemClock.elapsedRealtime()+runBudgetMs;
         this.morning = scheduled && "MORNING".equals(evidence.optString("kind"));
     }
 
     public static synchronized boolean startScheduled(Context context, JSONObject job) {
-        if (active != null) return false;
+        if (active != null || UnlockCheck.busy()) return false;
         try {
             JSONObject report = new JSONObject(job.toString());
             String id = job.getString("id");
@@ -144,6 +149,7 @@ public final class OneShotRunner {
     }
 
     private static void requireManualWindow(Context context, int delaySeconds) {
+        if(UnlockCheck.busy())throw new IllegalStateException("trial-already-running");
         long now=System.currentTimeMillis();
         // Covers the delay, allowed alarm lateness and bounded execution time.
         if(!NativeTrialScheduler.manualTestAllowed(context,now,now+delaySeconds*1000L+300000))
@@ -195,26 +201,83 @@ public final class OneShotRunner {
             evidence.put("status", "running");
             if (!save()) { finish("trial-consumption-save-failed"); return; } // Consume before any input.
             long lateness = System.currentTimeMillis() - evidence.optLong("scheduledAt");
-            if (lateness < -2000 || lateness > (scheduled ? 900000 : 120000)) {
+            if (lateness < -2000 || (!arrivalWindow && lateness > (scheduled ? 900000 : 120000))) {
                 finish("trial-expired"); return;
             }
             String startRejection = TrialStartGuard.rejection(evidence.optBoolean("requiresDetachedCharger"),
                 usb != null, usb != null && usb.getBooleanExtra("connected", false),
                 evidence.optInt("powerSourceAtStart", -1), locked(), power.isInteractive());
             if (!startRejection.isEmpty()) { finish(startRejection); return; }
-            wake = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                "AutoDingResearch:one-shot");
-            wake.acquire(155000);
-            MAIN.postDelayed(() -> { if (!finished) finish("trial-timeout"); }, 150000);
-            stage("unlock");
-            ProbeAccessibilityService.requestNativeUnlock(context, (success, code) -> {
-                if (!current()) return;
-                put("unlockOutcome", code); put("unlockFinishedAt", System.currentTimeMillis());
-                if (success) put("unlockedAt", System.currentTimeMillis());
-                if (!success || locked()) { finish("native-unlock-failed"); return; }
-                open();
-            });
+            if (!inWorkWindow()) { finish(closedOutcome()); return; }
+            if (arrivalWindow && !morning && !prepareEvening()) return;
+            // An outside/uncertain check should not light or unlock a phone sitting at a desk.
+            wake = power.newWakeLock(arrivalWindow ? PowerManager.PARTIAL_WAKE_LOCK :
+                PowerManager.SCREEN_DIM_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP, "AutoDingResearch:one-shot");
+            wake.acquire(runBudgetMs+5000);
+            MAIN.postDelayed(() -> { if (!finished) finish("trial-timeout"); }, runBudgetMs);
+            if (arrivalWindow) {
+                if (context.checkSelfPermission(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED) { finish("site-background-location-required"); return; }
+                preflight();
+            } else unlock();
         } catch (Exception ignored) { finish("trial-start-failed"); }
+    }
+
+    private boolean prepareEvening() {
+        // Opening the app can submit a fast punch. Require the real check-in before even unlocking.
+        try {
+            expectedDate = evidence.getString("workDate");
+            JSONObject receipt = NativeTrialScheduler.status(context).getJSONObject("receipts").getJSONObject(expectedDate);
+            if (!expectedDate.equals(receipt.getString("date")) || receipt.isNull("checkIn"))
+                throw new IllegalStateException("missing-checkin");
+            expectedCheckIn = receipt.getString("checkIn");
+            long now = System.currentTimeMillis();
+            if (NativeRunPolicy.receiptAt(expectedDate, expectedCheckIn) > now) throw new IllegalStateException("future-checkin");
+            long at = NativeRunPolicy.eveningAt(expectedDate, expectedCheckIn, evidence.getInt("eveningFloorMinutes"),
+                evidence.getInt("durationMinutes"), evidence.getInt("marginMinutes"));
+            put("verifiedNotBefore", at);
+            if (now < at) { finish("evening-not-due"); return false; }
+            return true;
+        } catch (Exception error) { finish("evening-checkin-unconfirmed"); return false; }
+    }
+
+    private void unlock() {
+        if (!current()) return;
+        if (!inWorkWindow()) { finish(closedOutcome()); return; }
+        stage("unlock");
+        if (arrivalWindow) {
+            // Keep the screen on for the existing navigation/OCR flow only after entry.
+            PowerManager power = (PowerManager)context.getSystemService(Context.POWER_SERVICE);
+            PowerManager.WakeLock screen = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "AutoDingResearch:in-range");
+            try { screen.acquire(Math.max(1000L, deadline - SystemClock.elapsedRealtime() + 5000L)); }
+            catch (RuntimeException unavailable) { finish("trial-start-failed"); return; }
+            if (wake != null && wake.isHeld()) wake.release();
+            wake = screen;
+        }
+        ProbeAccessibilityService.requestNativeUnlock(context, (success, code) -> {
+            if (!current()) return;
+            put("unlockOutcome", code); put("unlockFinishedAt", System.currentTimeMillis());
+            if (success) put("unlockedAt", System.currentTimeMillis());
+            if (!success || locked()) { finish("native-unlock-failed"); return; }
+            if (arrivalWindow) open(); else preflight();
+        });
+    }
+
+    private void preflight() {
+        if (!current()) return;
+        if (!inWorkWindow()) { finish(closedOutcome()); return; }
+        if (!SiteLocationStore.active(context)) {
+            if (scheduled) { finish("site-check-inactive"); return; }
+            open(); return;
+        }
+        stage("check-location");
+        SiteLocationActivity.check(context, (result) -> {
+            if (!current()) return;
+            put("siteCheck", result);
+            if (!"inside".equals(result.optString("classification"))) { finish("site-" + result.optString("classification", "location-unreliable")); return; }
+            if (arrivalWindow) unlock(); else open();
+        });
     }
 
     private void open() {
@@ -222,11 +285,21 @@ public final class OneShotRunner {
     }
     private void open(boolean verification) {
         if (!current()) return;
+        if (!inWorkWindow()) { finish(closedOutcome()); return; }
+        if(arrivalWindow&&!verification){
+            JSONObject fix=evidence.optJSONObject("siteCheck");long now=System.currentTimeMillis();
+            if(fix==null||!"inside".equals(fix.optString("classification"))){finish("site-location-unreliable");return;}
+            long since=now-fix.optLong("checkedAt");
+            if(!fix.has("ageMs")||since<0||fix.optLong("ageMs")+since>120000L){
+                if(evidence.optBoolean("postUnlockRecheck")){finish("site-location-unreliable");return;}
+                put("postUnlockRecheck",true);preflight();return;
+            }
+        }
         ProbeAccessibilityService service = ProbeAccessibilityService.active;
         if (service == null) { finish("service-not-connected"); return; }
         // Opening DingTalk itself may invoke its own 极速打卡. Persist that
         // uncertainty before navigation so a failed verification is not replayed.
-        if (morning && !verification) {
+        if (scheduled && !verification) {
             expectedDate = evidence.optString("workDate");
             clickedAt = System.currentTimeMillis();
             try { evidence.put("mutationPossible", true); evidence.put("navigationRequestedAt", clickedAt); }
@@ -234,11 +307,12 @@ public final class OneShotRunner {
             if (!save()) { finish("navigation-consumption-save-failed"); return; }
         }
         stage(verification ? "refresh-receipt-page" : "navigate");
-        AttendanceNavigator.openAttendance(service, code -> {
+        AttendanceNavigator.openAttendance(service, () -> current() && inWorkWindow(), code -> {
             if (!current()) return;
             put(verification ? "verificationNavigationOutcome" : "navigationOutcome", code);
+            if ("navigation-window-closed".equals(code)) { finish(closedOutcome()); return; }
             if (!"attendance-page-ready".equals(code)) {
-                if (morning && !verification && !locked()) inspectSuccessModal(0);
+                if ((morning || arrivalWindow) && !verification && !locked()) inspectSuccessModal(0);
                 else finish("attendance-navigation-failed");
                 return;
             }
@@ -301,13 +375,19 @@ public final class OneShotRunner {
         if (!date.equals(before.date)) { finish("scheduled-date-unconfirmed"); return; }
         if (morning) {
             if (before.checkIn != null) {
-                finish(NativeRunPolicy.currentReceipt(date, before.date, before.checkIn, before.freshTimeMs, now)
-                    ? "morning-verified" : "morning-receipt-unconfirmed");
+                boolean verified = NativeRunPolicy.currentReceipt(date, before.date, before.checkIn, before.freshTimeMs, now);
+                if (verified) put("existingPunch", true);
+                finish(verified ? "morning-verified" : "morning-receipt-unconfirmed");
                 return;
             }
             clickMorning(before); return;
         }
         try {
+            if (before.checkOut != null) {
+                boolean verified = NativeRunPolicy.currentReceipt(date, before.date, before.checkOut, before.freshTimeMs, now);
+                if (verified) put("existingPunch", true);
+                finish(verified ? "evening-verified" : "evening-receipt-unconfirmed"); return;
+            }
             if (!NativeRunPolicy.currentReceipt(date, before.date, before.checkIn, before.freshTimeMs, now)) {
                 finish("evening-checkin-unconfirmed"); return;
             }
@@ -315,14 +395,12 @@ public final class OneShotRunner {
                 evidence.getInt("eveningFloorMinutes"), evidence.getInt("durationMinutes"), evidence.getInt("marginMinutes"));
             put("verifiedNotBefore", notBefore);
             if (now < notBefore) { put("rescheduleAt", notBefore); finish("evening-deferred"); return; }
-            if (before.checkOut != null && NativeRunPolicy.receiptAt(date, before.checkOut) >= notBefore) {
-                finish("evening-verified"); return;
-            }
             click(before);
         } catch (Exception error) { finish("evening-rule-unconfirmed"); }
     }
 
     private void clickMorning(FrameOcr.Result before) {
+        if (!inWorkWindow()) { finish(closedOutcome()); return; }
         if (!current() || !validFrame() || before.checkIn != null || before.checkOut != null ||
             !"上班打卡".equals(before.actionLabel) || before.actionBounds == null ||
             !evidence.optString("workDate").equals(before.date) ||
@@ -334,7 +412,7 @@ public final class OneShotRunner {
         catch (Exception error) { finish("click-consumption-save-failed"); return; }
         if (!save()) { finish("click-consumption-save-failed"); return; }
         AttendanceNavigator.clickCheckIn(ProbeAccessibilityService.active, before.actionLabel, before.actionBounds,
-            this::validFrame, code -> {
+            () -> validFrame() && inWorkWindow(), code -> {
                 if (!current()) return;
                 put("clickOutcome", code);
                 if (!"checkin-node-click-requested".equals(code) && !"checkin-gesture-completed".equals(code)) {
@@ -350,13 +428,14 @@ public final class OneShotRunner {
 
     private void click(FrameOcr.Result before) {
         if (!current()) return;
+        if (!inWorkWindow()) { finish(closedOutcome()); return; }
         if (System.currentTimeMillis() - before.freshTimeMs > 15000 || before.checkIn == null ||
             System.currentTimeMillis() < before.freshTimeMs ||
             SystemClock.elapsedRealtime() - frameRequestedElapsed > 15000 ||
             frameWindowId < 0 || frameWindowId != windowId() ||
             frameLayoutVersion != ProbeAccessibilityService.layoutVersion ||
             !ZonedDateTime.now(NativeRunPolicy.ZONE).toLocalDate().toString().equals(before.date) ||
-            before.actionBounds == null || !"下班打卡".equals(before.actionLabel)) {
+            (scheduled && before.checkOut != null) || before.actionBounds == null || !"下班打卡".equals(before.actionLabel)) {
             finish("checkout-context-unconfirmed"); return;
         }
         previousCheckout = before.checkOut;
@@ -369,7 +448,8 @@ public final class OneShotRunner {
             evidence.put("stage", "checkout-click-consumed");
         } catch (Exception ignored) { finish("click-consumption-save-failed"); return; }
         if (!save()) { finish("click-consumption-save-failed"); return; }
-        AttendanceNavigator.clickCheckout(service, before.actionLabel, before.actionBounds, this::validFrame, code -> {
+        AttendanceNavigator.clickCheckout(service, before.actionLabel, before.actionBounds, () -> validFrame() && inWorkWindow() &&
+            (!scheduled || System.currentTimeMillis() >= evidence.optLong("verifiedNotBefore", Long.MAX_VALUE)), code -> {
             if (!current()) return;
             put("clickOutcome", code);
             if (!"checkout-node-click-requested".equals(code) && !"checkout-gesture-completed".equals(code)) {
@@ -472,7 +552,7 @@ public final class OneShotRunner {
                     evidence.put("viewResultCount", 1); evidence.put("stage", "view-result-consumed");
                 } catch (Exception ignored) { finish("view-result-consumption-save-failed"); return; }
                 if (!save()) { finish("view-result-consumption-save-failed"); return; }
-                AttendanceNavigator.viewCheckoutResultAndReturn(service, result.actionBounds, this::validSuccessFrame, outcome -> {
+                AttendanceNavigator.viewCheckoutResultAndReturn(service, result.actionBounds, () -> validSuccessFrame() && inWorkWindow(), outcome -> {
                     if (!current()) return;
                     put("viewResultOutcome", outcome);
                     if (!"checkout-result-returned".equals(outcome)) { finish("result-navigation-unconfirmed"); return; }
@@ -486,7 +566,8 @@ public final class OneShotRunner {
 
     private boolean newCheckout(FrameOcr.Result after) {
         try {
-            return expectedCheckIn.equals(after.checkIn) &&
+            return expectedCheckIn != null && after.checkIn != null &&
+                NativeRunPolicy.receiptAt(expectedDate, expectedCheckIn) == NativeRunPolicy.receiptAt(after.date, after.checkIn) &&
                 newCheckoutTime(after.date, after.checkOut, after.freshTimeMs);
         } catch (Exception ignored) { return false; }
     }
@@ -548,6 +629,16 @@ public final class OneShotRunner {
         try { return root.getWindowId(); } finally { root.recycle(); }
     }
     private boolean locked() { return ((KeyguardManager)context.getSystemService(Context.KEYGUARD_SERVICE)).isKeyguardLocked(); }
+    private String closedOutcome() { return arrivalWindow || !morning ? "arrival-window-closed" : "morning-outside-window"; }
+    private boolean inWorkWindow() {
+        if (!scheduled) return true;
+        long now = System.currentTimeMillis();
+        if (!NativeRunPolicy.ZONE.equals(ZoneId.systemDefault()) ||
+            !Instant.ofEpochMilli(now).atZone(NativeRunPolicy.ZONE).toLocalDate().toString().equals(evidence.optString("workDate"))) return false;
+        if (arrivalWindow && (now < evidence.optLong("scheduledAt") || now > evidence.optLong("windowEndAt"))) return false;
+        if (arrivalWindow && !morning && now < evidence.optLong("verifiedNotBefore")) return false;
+        return !morning || NativeRunPolicy.morningWindowOpen(now);
+    }
     private boolean current() {
         return !finished && active == this && SystemClock.elapsedRealtime() < deadline &&
             (!scheduled || NativeTrialScheduler.isJobRunning(context, evidence.optString("planId"), id));
@@ -560,7 +651,9 @@ public final class OneShotRunner {
         finished = true;
         NativeUnlock.cancel();
         AttendanceNavigator.cancel();
-        if ((scheduled || evidence.optBoolean("lockedAtStart")) && ProbeAccessibilityService.active != null && !locked()) {
+        SiteLocationActivity.cancelCheck();
+        if ((arrivalWindow ? evidence.has("unlockedAt") && evidence.optBoolean("lockedAtStart") :
+             scheduled || evidence.optBoolean("lockedAtStart")) && ProbeAccessibilityService.active != null && !locked()) {
             try { evidence.put("relockRequested", ProbeAccessibilityService.active.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)); }
             catch (Exception ignored) {}
         }

@@ -22,11 +22,11 @@ public final class NativeRunPolicyHarness {
         boolean rejected=false;
         try { NativeRunPolicy.eveningAt(DAY,"18:00",1110,540,10); } catch(IllegalArgumentException expected){rejected=true;}
         check(rejected);
-        NativeTrialPlanner.validate(DAY,"2026-11-19",420,1110,540,10);checks++;
+        NativeTrialPlanner.validate(DAY,"2026-11-19",480,1110,540,10);checks++;
         rejected=false;
-        try{NativeTrialPlanner.validate(DAY,"2026-11-20",420,1110,540,10);}catch(IllegalArgumentException expected){rejected=true;}
+        try{NativeTrialPlanner.validate(DAY,"2026-12-19",480,1110,540,10);}catch(IllegalArgumentException expected){rejected=true;}
         check(rejected);
-        check(NativeTrialPlanner.morningAt(DAY,420)==at("07:00"));
+        check(NativeTrialPlanner.morningAt(DAY,480)==at("08:00"));
         check(NativeTrialPlanner.due(at("07:00"),at("07:15")));
         check(!NativeTrialPlanner.due(at("07:00"),at("07:15:01")));
         check(!NativeTrialPlanner.due(at("07:00"),at("06:59:59")));
@@ -35,6 +35,31 @@ public final class NativeRunPolicyHarness {
         check(!ReceiptParser.exactUnpunched("下班18:37\n打卡","下班"));
         check(!ReceiptParser.exactUnpunched("下班18:37\n未打卡\n18:37已打卡","下班"));
         check(!ReceiptParser.exactUnpunched("上班09:00\n09:37已打卡","上班"));
+        check(NativeRunPolicy.morningWindowOpen(at("08:00")));
+        check(NativeRunPolicy.morningWindowOpen(at("06:00")));check(!NativeRunPolicy.morningWindowOpen(at("06:00")-1));
+        check(NativeRunPolicy.morningWindowOpen(at("10:00")));
+        check(!NativeRunPolicy.morningWindowOpen(at("10:00")+1));
+        check(NativeRunPolicy.morningWindowOpen(at("09:30")));
+        java.util.TimeZone original=java.util.TimeZone.getDefault();
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/Los_Angeles"));
+            check(NativeRunPolicy.morningWindowOpen(java.time.Instant.parse("2026-11-18T00:00:00Z").toEpochMilli()));
+            check(!NativeRunPolicy.morningWindowOpen(java.time.Instant.parse("2026-11-18T08:00:00Z").toEpochMilli()));
+        } finally {java.util.TimeZone.setDefault(original);}
+        NativeTrialPlanner.validate(DAY,"2026-11-19",600,1110,540,10);checks++;
+        for(int invalid:new int[]{359,601}) {
+            rejected=false;
+            try{NativeTrialPlanner.validate(DAY,"2026-11-19",invalid,1110,540,10);}catch(IllegalArgumentException expected){rejected="morning-outside-window".equals(expected.getMessage());}
+            check(rejected);
+            rejected=false;
+            try{NativeTrialPlanner.morningAt(DAY,invalid);}catch(IllegalArgumentException expected){rejected=true;}
+            check(rejected);
+        }
+        NativeTrialPlanner.validate(DAY,"2026-12-18",480,1110,540,10);checks++;
+        check(NativeTrialPlanner.selectedDay("2026-11-20",31));
+        check(!NativeTrialPlanner.selectedDay("2026-11-21",31));
+        check(NativeTrialPlanner.selectedDay("2026-11-22",127));
+        rejected=false;try{NativeTrialPlanner.selectedDay(DAY,0);}catch(IllegalArgumentException expected){rejected=true;}check(rejected);
         System.out.println("PASS: " + checks + " native runner policy checks");
     }
 }

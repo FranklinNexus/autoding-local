@@ -50,6 +50,10 @@ public final class NativeUnlockHarness {
     public static void main(String[] ignored) throws Exception {
         check("pin-ui-verified".equals(inspect(keypad())), "complete fresh keypad accepted");
         reject("other package", r -> r.pkg = "example.fixture", "pin-system-window-required");
+        reject("large previous app is rejected before traversal", r -> {
+            r.pkg = "example.fixture";
+            for (int i = 0; i < 1030; i++) r.children.add(new AccessibilityNodeInfo());
+        }, "pin-system-window-required");
         reject("redacted empty not established", r -> r.children.get(0).text = null, "pin-empty-unverified");
         reject("existing input", r -> r.children.get(0).text = "\u2022", "pin-empty-unverified");
         reject("unfocused input", r -> r.children.get(0).focused = false, "pin-entry-not-ready");
@@ -143,6 +147,36 @@ public final class NativeUnlockHarness {
         service = reset(); AccessibilityNodeInfo.clickHandler = node -> clicks++;
         start(service); while (clicks == 0) Handler.step(); NativeUnlock.cancel(); Handler.drain();
         check(clicks == 1 && "unlock-cancelled".equals(outcome) && PinStore.blocked, "cancelling during acknowledgement wait preserves one-key limit");
+        service=reset();final ProbeAccessibilityService slow=service;slow.root=new AccessibilityNodeInfo();slow.root.pkg="example.previous.app";
+        new Handler(android.os.Looper.getMainLooper()).postDelayed(()->slow.root=keypad(),6900);
+        AccessibilityNodeInfo.clickHandler=node->{clicks++;slow.root.children.get(0).text+="\u2022";if(clicks==4)slow.keyguard.locked=false;};
+        start(slow);Handler.drain();
+        check(success&&clicks==4&&PinStore.begins==1&&slow.swipeCount==1,"late arrival of the active system keypad needs no extra reveal or attempt");
+        service=reset();service.root.pkg="example.unknown";start(service);Handler.drain();
+        check(clicks==0&&PinStore.begins==0&&"pin-system-window-not-seen".equals(outcome),"persistent unknown window never receives PIN");
+        check(service.swipeCount==1&&callbacks==1,"unknown window receives no second reveal");
+        service=reset(); final ProbeAccessibilityService lost=service; lost.root=new AccessibilityNodeInfo();
+        new Handler(android.os.Looper.getMainLooper()).postDelayed(()->lost.root.pkg="example.other",1200);
+        start(lost); Handler.drain();
+        check(clicks==0&&PinStore.begins==0&&"pin-system-window-lost".equals(outcome),"system lock screen disappearing is distinct from never seeing it");
+        service=reset(); final ProbeAccessibilityService waking=service; waking.power.interactive=false;
+        new Handler(android.os.Looper.getMainLooper()).postDelayed(()->{
+            check(waking.homeCount==0&&waking.swipeCount==0&&PinStore.begins==0,"no actions before the display wakes");
+            waking.power.interactive=true;
+        },2000);
+        AccessibilityNodeInfo.clickHandler=node->{clicks++;waking.root.children.get(0).text+="\u2022";if(clicks==4)waking.keyguard.locked=false;};
+        start(waking); Handler.drain();
+        check(success&&clicks==4&&PinStore.begins==1,"late display wake verifies one attempt");
+        service=reset(); service.power.interactive=false; start(service); Handler.drain();
+        check("pin-screen-not-interactive".equals(outcome)&&service.homeCount==0&&service.swipeCount==0&&clicks==0&&callbacks==1,
+            "screen that never wakes finishes without actions");
+        service=reset();final ProbeAccessibilityService twice=service;twice.root=new AccessibilityNodeInfo();
+        new Handler(android.os.Looper.getMainLooper()).postDelayed(()->twice.revealed=keypad(),4500);
+        AccessibilityNodeInfo.clickHandler=node->{clicks++;twice.root.children.get(0).text+="\u2022";if(clicks==4)twice.keyguard.locked=false;};
+        start(twice);Handler.drain();
+        check(success&&twice.swipeCount==2&&PinStore.begins==1,"second bounded reveal only on verified system window");
+        service=reset();service.root=new AccessibilityNodeInfo();start(service);Handler.drain();
+        check(service.swipeCount==2&&clicks==0&&callbacks==1,"unavailable keypad stops after two reveals without typing");
         System.out.println("Passed " + checks + " native unlock fixture checks; no device or real credential accessed.");
     }
 }

@@ -1,0 +1,1 @@
+package android.os; public class CancellationSignal {public boolean cancelled;public void cancel(){cancelled=true;}}

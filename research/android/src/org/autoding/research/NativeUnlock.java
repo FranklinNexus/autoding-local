@@ -49,17 +49,19 @@ public final class NativeUnlock {
         final Callback callback;
         final Handler handler = new Handler(Looper.getMainLooper());
         final KeyguardManager keyguard;
+        final PowerManager power;
         final long started = SystemClock.elapsedRealtime();
         PowerManager.WakeLock wake;
         char[] pin;
-        int position, acknowledged;
+        int position, acknowledged, revealCount;
         long acknowledgementDeadline;
-        boolean finished, consumed;
+        boolean finished, consumed, sawSystemWindow;
         String expectedPackage, expectedEntry;
         int expectedWindow;
         Attempt(ProbeAccessibilityService service, Callback callback) {
             this.service = service; this.callback = callback;
             keyguard = (KeyguardManager)service.getSystemService(AccessibilityService.KEYGUARD_SERVICE);
+            power = (PowerManager)service.getSystemService(AccessibilityService.POWER_SERVICE);
         }
         void start() {
             try {
@@ -68,13 +70,25 @@ public final class NativeUnlock {
                 if (!keyguard.isDeviceSecure()) { finish(false, "secure-keyguard-not-confirmed"); return; }
                 if (PinStore.isAttemptBlocked(service)) { finish(false, "pin-attempt-blocked"); return; }
                 if (!PinStore.isSaved(service)) { finish(false, "pin-not-saved"); return; }
-                PowerManager power = (PowerManager)service.getSystemService(AccessibilityService.POWER_SERVICE);
                 wake = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
                     "AutoDingResearch:nativeUnlock");
                 wake.acquire(20000);
                 handler.postDelayed(() -> finish(false, "unlock-timeout"), 18000);
-                later(this::beforeHome, 350);
+                later(this::awaitInteractive, 350);
             } catch (Exception ignored) { finish(false, "unlock-setup-failed"); }
+        }
+        void awaitInteractive() {
+            if (!continuing()) return;
+            // A wake-lock request need not make the display interactive immediately.
+            // Do not spend the reveal gestures while a sleeping display ignores them.
+            if (power.isInteractive()) { beforeHome(); return; }
+            if (SystemClock.elapsedRealtime() - started >= 3500) { finish(false, "pin-screen-not-interactive"); return; }
+            later(this::awaitInteractive, 200);
+        }
+        Keypad observe() throws Exception {
+            Keypad keys = inspect(service, true);
+            sawSystemWindow |= system(keys.pkg) && keys.window >= 0;
+            return keys;
         }
         boolean continuing() {
             if (finished) return false;
@@ -86,7 +100,7 @@ public final class NativeUnlock {
         }
         void beforeHome() {
             if (!continuing()) return;
-            try (Keypad keys = inspect(service, true)) {
+            try (Keypad keys = observe()) {
                 if (keys.valid()) { stableCheck(keys); return; }
             } catch (Exception ignored) { finish(false, "pin-ui-read-failed"); return; }
             if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)) {
@@ -96,10 +110,11 @@ public final class NativeUnlock {
         }
         void beforeSwipe() {
             if (!continuing()) return;
-            try (Keypad keys = inspect(service, true)) {
+            try (Keypad keys = observe()) {
                 if (keys.valid()) { stableCheck(keys); return; }
             } catch (Exception ignored) { finish(false, "pin-ui-read-failed"); return; }
             try {
+                if (++revealCount > 2) { finish(false, "pin-reveal-exhausted"); return; }
                 DisplayMetrics screen = service.getResources().getDisplayMetrics();
                 if (screen.widthPixels <= 0 || screen.heightPixels <= 0) { finish(false, "display-unavailable"); return; }
                 Path path = new Path();
@@ -116,9 +131,31 @@ public final class NativeUnlock {
         }
         void awaitKeypad(int retry) {
             if (!continuing()) return;
-            try (Keypad keys = inspect(service, true)) {
+            try (Keypad keys = observe()) {
                 if (keys.valid()) { stableCheck(keys); return; }
-                if (retry >= 3) { finish(false, keys.code); return; }
+                // Slow wake transitions may still expose the previous app's
+                // accessibility root. Wait without typing into that window.
+                boolean transitioning = "pin-window-unavailable".equals(keys.code) ||
+                    "pin-system-window-required".equals(keys.code) ||
+                    "pin-entry-unavailable".equals(keys.code) ||
+                    "pin-keypad-incomplete".equals(keys.code) || "pin-entry-not-ready".equals(keys.code);
+                if (!transitioning) { finish(false, keys.code); return; }
+                if (retry >= 12) {
+                    if ("pin-system-window-required".equals(keys.code) || "pin-window-unavailable".equals(keys.code)) {
+                        // The reported active window still lags the wake transition. Use
+                        // the existing attempt budget only for observation, never another gesture.
+                        if (SystemClock.elapsedRealtime() - started < 8500) { later(() -> awaitKeypad(retry + 1), 300); return; }
+                        if ("pin-system-window-required".equals(keys.code)) {
+                            finish(false, sawSystemWindow ? "pin-system-window-lost" : "pin-system-window-not-seen"); return;
+                        }
+                    }
+                    // A second reveal is permitted only on a verified system
+                    // lock screen that has no password field yet.
+                    if (revealCount < 2 && system(keys.pkg) && "pin-entry-unavailable".equals(keys.code)) {
+                        later(this::beforeSwipe, 300); return;
+                    }
+                    finish(false, keys.code); return;
+                }
             } catch (Exception ignored) { finish(false, "pin-ui-read-failed"); return; }
             later(() -> awaitKeypad(retry + 1), 300);
         }
@@ -243,6 +280,9 @@ public final class NativeUnlock {
             if (root == null) { keys.code = "pin-window-unavailable"; return keys; }
             keys.pkg = text(root.getPackageName()); keys.window = root.getWindowId();
             pending.add(new Visit(root, -1, 0));
+            // An app that was active before wake cannot establish a system keypad.
+            // Do not enumerate its contents while waiting for the active window to change.
+            if (!system(keys.pkg) || keys.window < 0) { keys.code = "pin-system-window-required"; return keys; }
             while (!pending.isEmpty()) {
                 Visit visit = pending.remove();
                 int index = keys.nodes.size(); keys.nodes.add(visit.node); keys.parents.add(visit.parent);
@@ -253,7 +293,6 @@ public final class NativeUnlock {
                     if (pending.size() > 1024) { keys.code = "pin-ui-too-large"; return keys; }
                 }
             }
-            if (!system(keys.pkg) || keys.window < 0) { keys.code = "pin-system-window-required"; return keys; }
             for (int index = 0; index < keys.nodes.size(); index++) {
                 AccessibilityNodeInfo node = keys.nodes.get(index);
                 if (!visible(node, keys.pkg, keys.window)) continue;

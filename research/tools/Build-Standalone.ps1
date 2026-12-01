@@ -38,7 +38,7 @@ if ($LASTEXITCODE -ne 0 -or ($permissions -join "`n") -match 'android.permission
     throw 'Standalone manifest network-permission verification failed.'
 }
 $badging = & $aapt dump badging $unsigned
-if ($LASTEXITCODE -ne 0 -or ($badging -join "`n") -notmatch "package: name='org.autoding.research' versionCode='2'") {
+if ($LASTEXITCODE -ne 0 -or ($badging -join "`n") -notmatch "package: name='org.autoding.research' versionCode='9' versionName='0\.5\.0-beta'") {
     throw 'Standalone package/version verification failed.'
 }
 $archive = [IO.Compression.ZipFile]::OpenRead($unsigned)

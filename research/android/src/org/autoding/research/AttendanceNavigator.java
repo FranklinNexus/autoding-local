@@ -84,7 +84,11 @@ public final class AttendanceNavigator {
      */
     public static void openAttendance(AccessibilityService service, Callback callback) {
         if (callback == null) throw new IllegalArgumentException("callback-required");
-        new Navigation(service, callback).start();
+        new Navigation(service, () -> true, callback).start();
+    }
+    public static void openAttendance(AccessibilityService service, BooleanSupplier permitted, Callback callback) {
+        if (callback == null || permitted == null) throw new IllegalArgumentException("callback-required");
+        new Navigation(service, permitted, callback).start();
     }
 
     /** Read-only page check; the caller may use it before taking a fresh screenshot. */
@@ -476,6 +480,7 @@ public final class AttendanceNavigator {
     private static final class Navigation implements Runnable {
         private final AccessibilityService service;
         private final Callback callback;
+        private final BooleanSupplier permitted;
         private final Handler handler = new Handler(Looper.getMainLooper());
         private final long epoch = CANCEL_EPOCH.get();
         private long deadline;
@@ -488,8 +493,8 @@ public final class AttendanceNavigator {
         private boolean launcherPageGesturePending;
         private long launcherReadAfter;
 
-        Navigation(AccessibilityService service, Callback callback) {
-            this.service = service; this.callback = callback;
+        Navigation(AccessibilityService service, BooleanSupplier permitted, Callback callback) {
+            this.service = service; this.permitted=permitted;this.callback = callback;
         }
         void start() {
             handler.post(() -> {
@@ -503,6 +508,7 @@ public final class AttendanceNavigator {
         }
         @Override public void run() {
             if (finished) return;
+            if (!fresh(permitted)) { finish("navigation-window-closed"); return; }
             if (CANCEL_EPOCH.get() != epoch) { cancelNow(); return; }
             String blocked = guard(service);
             if (blocked != null) { finish(blocked); return; }
@@ -515,6 +521,7 @@ public final class AttendanceNavigator {
                         Intent launch = service.getPackageManager().getLaunchIntentForPackage(DING_PACKAGE);
                         if (launch == null) { finish("dingtalk-launcher-unavailable"); return; }
                         launch.setPackage(DING_PACKAGE);
+                        if (!fresh(permitted)) { finish("navigation-window-closed"); return; }
                         if (CANCEL_EPOCH.get() != epoch) { cancelNow(); return; }
                         service.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                         launcherRequested = true;
@@ -585,6 +592,7 @@ public final class AttendanceNavigator {
                     again(); return;
                 }
                 if (!shortcutRequested && window.shortcuts.size() == 1) {
+                    if (!fresh(permitted)) { finish("navigation-window-closed"); return; }
                     if (CANCEL_EPOCH.get() != epoch) { cancelNow(); return; }
                     if (!click(window.shortcuts.get(0), window.rootBounds)) {
                         finish("navigation-click-not-supported"); return;
@@ -747,6 +755,7 @@ public final class AttendanceNavigator {
             }, 3000);
         }
         private void openLauncherIcon(Window window) {
+            if (!fresh(permitted)) { finish("navigation-window-closed"); return; }
             AccessibilityNodeInfo icon = window.launcherIcons.get(0);
             Rect expected = new Rect(); icon.getBoundsInScreen(expected);
             if (!validActionBounds(service, expected, window.rootBounds)
@@ -766,6 +775,7 @@ public final class AttendanceNavigator {
             String blocked = guard(service);
             if (blocked != null) { finish(blocked); return; }
             // Never climb to the full-screen launcher parent or click an ancestor.
+            if (!fresh(permitted)) { finish("navigation-window-closed"); return; }
             if (icon.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { again(); return; }
             if (CANCEL_EPOCH.get() != epoch) { cancelNow(); return; }
             blocked = guard(service);
@@ -773,6 +783,7 @@ public final class AttendanceNavigator {
             Path path = new Path(); path.moveTo(expected.exactCenterX(), expected.exactCenterY());
             GestureDescription gesture = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, 80)).build();
+            if (!fresh(permitted)) { finish("navigation-window-closed"); return; }
             boolean accepted = service.dispatchGesture(gesture, new AccessibilityService.GestureResultCallback() {
                 @Override public void onCompleted(GestureDescription description) {
                     if (finished || CANCEL_EPOCH.get() != epoch) return;

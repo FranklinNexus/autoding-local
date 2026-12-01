@@ -1,3 +1,5 @@
+> 当前手机独立版为 **0.5.0-beta**。到院检查、排班和机主自检的最新说明见 [手机 Beta](../../docs/PHONE-BETA.md)。以下保留旧版实验记录，涉及两天、07:00、版本号 2 的内容仅对应历史版本。
+
 # 独立运行研究构建
 
 将 `research/android/src`、`res` 和 Manifest 编译成 `org.autoding.research` 更新包，接入随 APK 安装的中文 OCR 模型。Gradle 仅在构建目录生成适配 AGP 8 的 Manifest 副本；源 Manifest 保留，合并后移除网络权限。
