@@ -16,7 +16,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** A single local PIN attempt, restricted to a verified SystemUI keypad. */
+/** System dismissal for password-free locks; one verified PIN attempt for secure locks. */
 public final class NativeUnlock {
     public interface Callback { void onResult(boolean success, String code); }
     private static boolean busy;
@@ -52,6 +52,7 @@ public final class NativeUnlock {
         final PowerManager power;
         final long started = SystemClock.elapsedRealtime();
         PowerManager.WakeLock wake;
+        UnsecuredWakeActivity.Request systemDismiss;
         char[] pin;
         int position, acknowledged, revealCount;
         long acknowledgementDeadline;
@@ -66,8 +67,14 @@ public final class NativeUnlock {
         void start() {
             try {
                 if (keyguard == null) { finish(false, "keyguard-unavailable"); return; }
-                if (!keyguard.isKeyguardLocked()) { finish(true, "already-unlocked"); return; }
-                if (!keyguard.isDeviceSecure()) { finish(false, "secure-keyguard-not-confirmed"); return; }
+                boolean locked = keyguard.isKeyguardLocked();
+                if (!keyguard.isDeviceSecure() && (locked || !power.isInteractive())) {
+                    systemDismiss = new UnsecuredWakeActivity.Request(service, keyguard, power, this::finish);
+                    systemDismiss.open();
+                    return;
+                }
+                if (!locked) { finish(true, "already-unlocked"); return; }
+                if (!keyguard.isDeviceSecure()) { finish(false, "keyguard-state-changed"); return; }
                 if (PinStore.isAttemptBlocked(service)) { finish(false, "pin-attempt-blocked"); return; }
                 if (!PinStore.isSaved(service)) { finish(false, "pin-not-saved"); return; }
                 wake = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
@@ -231,6 +238,7 @@ public final class NativeUnlock {
             if (finished) return;
             finished = true;
             handler.removeCallbacksAndMessages(null);
+            if (systemDismiss != null) systemDismiss.close();
             if (pin != null) { Arrays.fill(pin, '\0'); pin = null; }
             if (success && consumed) PinStore.resetAttempt(service);
             if (wake != null) try { if (wake.isHeld()) wake.release(); } catch (RuntimeException ignored) {}

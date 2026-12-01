@@ -10,6 +10,7 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <queries><package android:name="com.alibaba.android.rimet" /></queries>
     <application android:icon="@mipmap/ic_autoding" android:roundIcon="@mipmap/ic_autoding" android:label="AutoDing" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false">
+        <activity android:name=".UnsecuredWakeActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="org.autoding.research.wake" />
         <activity android:name=".SiteLocationActivity" android:exported="false" android:excludeFromRecents="true" />
         <service android:name=".ScheduledSiteService" android:foregroundServiceType="location" android:exported="false" />
         <activity android:name=".LocationLabActivity" android:exported="false" />

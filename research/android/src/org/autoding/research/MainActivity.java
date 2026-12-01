@@ -209,9 +209,11 @@ public final class MainActivity extends Activity {
         else label(testState,manual?"上次测试："+outcome(trial.optString("outcome",trial.optString("status")))+"\n详情见上方最近结果":"仅打开考勤页并读取结果");
         if(testButton!=null)testButton.setEnabled(!queued&&!active&&!running);
         if(cancelTest!=null)cancelTest.setVisibility(queued||active?View.VISIBLE:View.GONE);
-        String conditions=(status.optBoolean("accessibilityConnected")?"✓ 无障碍已连接":"○ 请开启无障碍服务")+"\n"+(status.optBoolean("exactAlarmAllowed")?"✓ 定时权限已开启":"○ 请开启精确闹钟权限")+"\n"+(status.optBoolean("hasPinStorage")?"✓ 本机解锁已配置":"○ 请设置本机解锁 PIN");
+        String lockIssue=lockSetupIssue(status);
+        String lockState=!lockIssue.isEmpty()?"○ "+lockIssue:Boolean.FALSE.equals(status.opt("secure"))?"✓ 本机无锁屏密码，无需 PIN":"✓ 本机解锁 PIN 已配置";
+        String conditions=(status.optBoolean("accessibilityConnected")?"✓ 无障碍已连接":"○ 请开启无障碍服务")+"\n"+(status.optBoolean("exactAlarmAllowed")?"✓ 定时权限已开启":"○ 请开启精确闹钟权限")+"\n"+lockState;
         JSONObject site=SiteLocationStore.status(this);
-        String attention=!on?"":!status.optBoolean("accessibilityConnected")?"请在设置中开启无障碍服务":!status.optBoolean("exactAlarmAllowed")?"请在设置中允许精确闹钟":!status.optBoolean("hasPinStorage")?"请在设置中配置解锁 PIN":!site.optBoolean("activeToday")?"工作地点检查未生效，本次会跳过":overdue?"有任务已到时，请核对记录":"";
+        String attention=!on?"":!status.optBoolean("accessibilityConnected")?"请在设置中开启无障碍服务":!status.optBoolean("exactAlarmAllowed")?"请在设置中允许精确闹钟":!lockIssue.isEmpty()?lockIssue:!site.optBoolean("activeToday")?"工作地点检查未生效，本次会跳过":overdue?"有任务已到时，请核对记录":"";
         if(manualBusy&&attention.isEmpty())attention="独立测试进行中，详见设置";
         label(actionNeeded,attention);actionNeeded.setVisibility(attention.isEmpty()?View.GONE:View.VISIBLE);
         JSONObject unlock=status.optJSONObject("unlockCheck");
@@ -296,10 +298,19 @@ public final class MainActivity extends Activity {
         return "执行开始时："+supply+(level>=0&&scale>0?" "+level*100/scale+"%":"")+" · "+usb;
     }
 
+    private static String lockSetupIssue(JSONObject state){
+        if(ProbeState.unlockConfigured(state))return "";
+        return Boolean.TRUE.equals(state.opt("secure"))?"请设置本机解锁 PIN":"暂未读到系统锁屏状态，请稍后重试";
+    }
+    private static String setupIssue(JSONObject state){
+        if(!state.optBoolean("accessibilityConnected"))return "请先开启 AutoDing 无障碍服务";
+        if(!state.optBoolean("exactAlarmAllowed"))return "请先开启精确闹钟权限";
+        return lockSetupIssue(state);
+    }
     private boolean readyToSave(){
         if(OneShotRunner.isActive()){notice("当前任务正在执行，请完成后再保存。");return false;}
         JSONObject current=ProbeState.status(this);
-        if(!current.optBoolean("accessibilityConnected")||!current.optBoolean("exactAlarmAllowed")||!current.optBoolean("hasPinStorage")){notice("请先完成权限与解锁设置。");return false;}
+        String issue=setupIssue(current);if(!issue.isEmpty()){notice(issue);return false;}
         JSONObject trial=current.optJSONObject("trial");
         if(trial!=null&&"scheduled".equals(trial.optString("status"))){notice("请先完成或取消当前独立测试。");return false;}
         return true;
@@ -398,7 +409,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("只读取考勤测试").setMessage("1. 点下方按钮，开始 3 分钟倒计时。\n2. 拔掉电脑 USB；测试电池时也拔掉充电头。\n3. 按电源键锁屏，等满 6 分钟再接回电脑。\n\n此次仅导航和读取，App 不点击打卡；钉钉自身的极速打卡仍可能在打开时触发。").setNegativeButton("稍后",null).setPositiveButton("开始 3 分钟倒计时",(d,w)->{
             try{
                 JSONObject state=ProbeState.status(this);
-                if(!state.optBoolean("accessibilityConnected")||!state.optBoolean("hasPinStorage"))throw new IllegalStateException("setup-required");
+                String issue=setupIssue(state);if(!issue.isEmpty()){notice(issue);return;}
                 JSONObject s=NativeTrialScheduler.status(this);JSONArray jobs=s.optJSONArray("jobs");long now=System.currentTimeMillis();
                 if(s.optBoolean("enabled")&&jobs!=null)for(int i=0;i<jobs.length();i++){JSONObject j=jobs.optJSONObject(i);if(j!=null&&("running".equals(j.optString("status"))||("pending".equals(j.optString("status"))&&j.optLong("scheduledAt")<=now+600000&&j.optLong("scheduledAt")>=now-900000)))throw new IllegalStateException("near-scheduled-job");}
                 countdownTrialId=OneShotRunner.schedule(this,false,180,true);refresh();
@@ -411,7 +422,8 @@ public final class MainActivity extends Activity {
         JSONObject t=ProbeState.saved(this).optJSONObject("trial");
         if(t!=null&&!t.has("jobId")&&("scheduled".equals(t.optString("status"))||"running".equals(t.optString("status")))){OneShotRunner.cancelManual(this);notice("本次独立测试已取消。");}refresh();
     }
-    private void showSettings(){new AlertDialog.Builder(this).setTitle("权限与解锁设置").setItems(new String[]{"无障碍服务","精确闹钟权限","本机加密 PIN","应用设置 / 后台运行"},(d,w)->{
+    private void showSettings(){String pin=Boolean.FALSE.equals(ProbeState.deviceSecure(this))?"本机无锁屏密码 · 无需 PIN":"本机解锁 PIN";
+        new AlertDialog.Builder(this).setTitle("权限与解锁设置").setItems(new String[]{"无障碍服务","精确闹钟权限",pin,"应用设置 / 后台运行"},(d,w)->{
         if(w==0)startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         else if(w==1)startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:"+getPackageName())));
         else if(w==2)startActivity(new Intent(this,PinSetupActivity.class));
@@ -420,8 +432,8 @@ public final class MainActivity extends Activity {
     private void pickTime(int[] values,int at,Runnable labels){new TimePickerDialog(this,(v,h,m)->{int value=h*60+m;if(at==0&&(value<360||value>600)){notice("上班时间请设在北京时间 06:00–10:00 之间。");return;}values[at]=value;labels.run();},values[at]/60,values[at]%60,true).show();}
     private void pickNumber(String title,int min,int max,int[] values,int at,Runnable labels){NumberPicker picker=new NumberPicker(this);picker.setMinValue(min);picker.setMaxValue(max);picker.setValue(values[at]);picker.setWrapSelectorWheel(false);new AlertDialog.Builder(this).setTitle(title).setView(picker).setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->{picker.clearFocus();values[at]=picker.getValue();labels.run();}).show();}
     private String powerLabel(){Intent b=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED)),u=registerReceiver(null,new IntentFilter("android.hardware.usb.action.USB_STATE"));int source=b==null?-1:b.getIntExtra(BatteryManager.EXTRA_PLUGGED,-1),level=b==null?-1:b.getIntExtra(BatteryManager.EXTRA_LEVEL,-1),scale=b==null?100:b.getIntExtra(BatteryManager.EXTRA_SCALE,100);return (u==null?"USB 状态待确认":u.getBooleanExtra("connected",false)?"USB 已连接":"USB 已断开")+" · "+(source==0?"电池供电":source>0?"正在充电":"电源待确认")+(level>=0&&scale>0?" "+level*100/scale+"%":"");}
-    private static String errorText(Exception e){String code=e.getMessage();if("invalid-bounded-trial".equals(code)||"trial-start-not-current".equals(code))return "开始日期请选未来 30 天内，结束日期应在开始日期后 30 天内。";if("morning-outside-window".equals(code))return "上班时间请设在北京时间 06:00–10:00 之间。";if("near-scheduled-job".equals(code))return "定时任务即将执行，请在完成后测试。";if("setup-required".equals(code))return "请先完成无障碍和本机 PIN 设置。";if("exact-alarm-required".equals(code))return "请先开启精确闹钟权限。";if("no-future-jobs".equals(code))return "所选日期没有待安排任务，请调整时间。";if("evening-already-due".equals(code))return "今天的下班时间已过，请核对记录后调整安排。";if("trial-already-running".equals(code)||"job-running".equals(code))return "当前任务正在运行，请完成后再试。";return "设置未完成，请检查权限、时间和当前任务后重试。";}
-    private static String outcome(String code){if(code.startsWith("site-"))return SiteLocationActivity.message(code.substring(5));if("pending".equals(code))return "等待执行";if("unlock-check-failed".equals(code))return "解锁自检未通过，请检查锁屏和 PIN 设置";if("unlock-verified".equals(code))return "解锁自检通过";if("morning-outside-window".equals(code))return "已超出上班窗口（06:00–10:00），本次未执行";if("read-only-verified".equals(code))return "读取成功，回执已核实";if("morning-verified".equals(code))return "上班回执已核实";if("evening-verified".equals(code))return "下班回执已核实";if("evening-deferred".equals(code))return "已按实际签到顺延下班时间";if("cancelled".equals(code))return "已取消";if("trial-timeout".equals(code))return "执行超时，需检查后台运行";if("wall-trial-usb-still-connected".equals(code))return "测试未执行：USB 仍连接";if("wall-trial-lockscreen-unconfirmed".equals(code))return "测试未执行：到点时未锁屏息屏";if("native-unlock-failed".equals(code))return "解锁未完成，请检查本机设置";if("scheduled".equals(code))return "已安排，等待执行";if("running".equals(code))return "正在执行";if("overdue-not-replayed".equals(code)||"missed".equals(code))return "已过执行时间，请核对考勤";if("interrupted-not-replayed".equals(code))return "运行中断，请核对考勤";if("checkout-update-verified".equals(code))return "下班更新回执已核实";if("alarm-registration-failed".equals(code))return "定时未安排成功，请检查权限";if(code.isEmpty())return "尚无结果";return "结果待核实，请查看钉钉记录";}
+    private String errorText(Exception e){String code=e.getMessage();if("invalid-bounded-trial".equals(code)||"trial-start-not-current".equals(code))return "开始日期请选未来 30 天内，结束日期应在开始日期后 30 天内。";if("morning-outside-window".equals(code))return "上班时间请设在北京时间 06:00–10:00 之间。";if("near-scheduled-job".equals(code))return "定时任务即将执行，请在完成后测试。";if("setup-required".equals(code)){String issue=setupIssue(ProbeState.status(this));return issue.isEmpty()?"请检查权限与解锁设置":issue;}if("exact-alarm-required".equals(code))return "请先开启精确闹钟权限。";if("no-future-jobs".equals(code))return "所选日期没有待安排任务，请调整时间。";if("evening-already-due".equals(code))return "今天的下班时间已过，请核对记录后调整安排。";if("trial-already-running".equals(code)||"job-running".equals(code))return "当前任务正在运行，请完成后再试。";return "设置未完成，请检查权限、时间和当前任务后重试。";}
+    private static String outcome(String code){if(code.startsWith("site-"))return SiteLocationActivity.message(code.substring(5));if("pending".equals(code))return "等待执行";if("unlock-check-failed".equals(code))return "解锁自检未通过，请检查权限与锁屏设置";if("unlock-verified".equals(code))return "解锁自检通过";if("morning-outside-window".equals(code))return "已超出上班窗口（06:00–10:00），本次未执行";if("read-only-verified".equals(code))return "读取成功，回执已核实";if("morning-verified".equals(code))return "上班回执已核实";if("evening-verified".equals(code))return "下班回执已核实";if("evening-deferred".equals(code))return "已按实际签到顺延下班时间";if("cancelled".equals(code))return "已取消";if("trial-timeout".equals(code))return "执行超时，需检查后台运行";if("wall-trial-usb-still-connected".equals(code))return "测试未执行：USB 仍连接";if("wall-trial-lockscreen-unconfirmed".equals(code))return "测试未执行：到点时未锁屏息屏";if("native-unlock-failed".equals(code))return "解锁未完成，请检查本机设置";if("scheduled".equals(code))return "已安排，等待执行";if("running".equals(code))return "正在执行";if("overdue-not-replayed".equals(code)||"missed".equals(code))return "已过执行时间，请核对考勤";if("interrupted-not-replayed".equals(code))return "运行中断，请核对考勤";if("checkout-update-verified".equals(code))return "下班更新回执已核实";if("alarm-registration-failed".equals(code))return "定时未安排成功，请检查权限";if(code.isEmpty())return "尚无结果";return "结果待核实，请查看钉钉记录";}
     private static String stage(String s){if("check-location".equals(s))return "检查手机真实位置";if("unlock".equals(s))return "唤醒并解锁";if("navigate".equals(s))return "打开考勤页";if("read-receipt".equals(s))return "读取考勤回执";if("verify-receipt".equals(s))return "核实结果";return "执行中";}
     private String installedVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception ignored){return "Beta";}}
     private static String today(){return LocalDate.now(NativeRunPolicy.ZONE).toString();}

@@ -59,15 +59,31 @@ final class ProbeState {
         try { return new JSONObject(context.getSharedPreferences("probe", 0).getString("report", "{}")); }
         catch (Exception ignored) { return new JSONObject(); }
     }
+    static Boolean deviceSecure(Context context) {
+        try {
+            KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+            return keyguard == null ? null : keyguard.isDeviceSecure();
+        } catch (RuntimeException ignored) { return null; }
+    }
+    static boolean unlockConfigured(JSONObject state) {
+        Object secure = state.opt("secure");
+        return Boolean.FALSE.equals(secure) || (Boolean.TRUE.equals(secure) && state.optBoolean("hasPinStorage"));
+    }
+    static boolean unlockReady(Context context) {
+        Boolean secure = deviceSecure(context);
+        return Boolean.FALSE.equals(secure) || (Boolean.TRUE.equals(secure) && PinStore.isSaved(context));
+    }
     static JSONObject status(Context context) {
         JSONObject result = saved(context);
+        result.remove("secure");
         try {
             KeyguardManager keyguard = (KeyguardManager)context.getSystemService(Context.KEYGUARD_SERVICE);
             PowerManager power = (PowerManager)context.getSystemService(Context.POWER_SERVICE);
             Intent battery = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             result.put("api", Build.VERSION.SDK_INT);
-            result.put("locked", keyguard.isKeyguardLocked());
-            result.put("secure", keyguard.isDeviceSecure());
+            if (keyguard != null) result.put("locked", keyguard.isKeyguardLocked());
+            Boolean secure = deviceSecure(context);
+            if (secure != null) result.put("secure", secure.booleanValue());
             result.put("interactive", power.isInteractive());
             result.put("powered", battery != null && battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
             result.put("accessibilityConnected", ProbeAccessibilityService.active != null);

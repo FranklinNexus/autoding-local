@@ -6,6 +6,8 @@ public final class ProbeAccessibilityService extends android.accessibilityservic
     public android.view.accessibility.AccessibilityNodeInfo root, revealed;
     public int homeCount, swipeCount;
     public boolean loseGestureCallback;
+    public android.content.Intent activityRequest;
+    public void startActivity(android.content.Intent intent) { activityRequest = intent; }
     public Object getSystemService(String name) { return KEYGUARD_SERVICE.equals(name) ? keyguard : power; }
     public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
     public android.view.accessibility.AccessibilityNodeInfo getRootInActiveWindow() { return root; }

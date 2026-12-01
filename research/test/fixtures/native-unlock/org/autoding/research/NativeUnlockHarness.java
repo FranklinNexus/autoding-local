@@ -37,6 +37,51 @@ public final class NativeUnlockHarness {
     static void start(ProbeAccessibilityService service) {
         NativeUnlock.start(service, (ok, code) -> { success = ok; outcome = code; callbacks++; });
     }
+    static UnsecuredWakeActivity show(android.content.Intent intent) {
+        UnsecuredWakeActivity window = new UnsecuredWakeActivity(); window.intent = intent;
+        window.onCreate(null); if (!window.closed) window.onPostResume(); return window;
+    }
+    static ProbeAccessibilityService startPasswordFree() {
+        ProbeAccessibilityService service = reset(); service.keyguard.secure = false;
+        PinStore.saved = false; start(service); return service;
+    }
+    static void passwordFreeChecks() {
+        ProbeAccessibilityService service = startPasswordFree();
+        UnsecuredWakeActivity window = show(service.activityRequest);
+        check(window.turnScreenOn && window.showWhenLocked, "visible system dismissal activity can wake device");
+        Handler.step(); check(service.keyguard.dismissCount == 1, "asks Android for one non-secure dismissal");
+        service.keyguard.dismissCallback.onDismissSucceeded(); Handler.step();
+        check(callbacks == 0, "platform success without actual unlock is not enough");
+        service.keyguard.locked = false; Handler.drain();
+        check(success && "system-dismiss-verified".equals(outcome) && window.closed && callbacks == 1, "verified real unlock closes own window");
+        check(PinStore.lastRead == null && clicks == 0 && service.swipeCount == 0, "non-secure dismissal never reads PIN or sends input");
+
+        service = startPasswordFree(); window = show(service.activityRequest); Handler.step();
+        service.keyguard.dismissCallback.onDismissError(); Handler.drain();
+        check(!success && "system-dismiss-denied".equals(outcome) && callbacks == 1 && window.closed, "Android rejection ends request once");
+        service = startPasswordFree(); window = show(service.activityRequest); Handler.step();
+        service.keyguard.dismissCallback.onDismissCancelled(); Handler.drain();
+        check(!success && "system-dismiss-cancelled".equals(outcome) && clicks == 0, "Android cancellation has no fallback gesture");
+        service = startPasswordFree(); window = show(service.activityRequest); Handler.step();
+        service.keyguard.secure = true; service.keyguard.locked = false;
+        service.keyguard.dismissCallback.onDismissSucceeded(); Handler.drain();
+        check(!success && "keyguard-state-changed".equals(outcome) && clicks == 0, "credential change wins over a late success");
+        service = reset(); service.keyguard.secure = false; service.keyguard.simSecure = true; start(service);
+        check(!success && service.activityRequest == null && "keyguard-state-changed".equals(outcome), "SIM PIN never prompts or sends input");
+        service = startPasswordFree(); Handler.drain(); window = show(service.activityRequest);
+        check(!success && "system-dismiss-timeout".equals(outcome) && callbacks == 1 && window.closed && !window.turnScreenOn, "late OEM activity after timeout cannot wake device");
+        service = startPasswordFree(); window = show(service.activityRequest); Handler.step();
+        NativeUnlock.cancel(); service.keyguard.dismissCallback.onDismissSucceeded(); Handler.drain();
+        check(!success && callbacks == 1 && window.closed && "unlock-cancelled".equals(outcome), "stale platform success after cancellation ignored");
+        service = startPasswordFree(); window = show(service.activityRequest); Handler.step();
+        ProbeAccessibilityService.active = null; Handler.drain();
+        check(!success && callbacks == 1 && window.closed && "service-disconnected".equals(outcome), "service loss ends non-secure attempt");
+        service = reset(); service.keyguard.secure = false; service.keyguard.locked = false;
+        service.power.interactive = false; start(service); window = show(service.activityRequest); Handler.step();
+        check(callbacks == 0 && window.turnScreenOn, "screen-off without a keyguard still needs to wake");
+        service.power.interactive = true; Handler.drain();
+        check(success && service.keyguard.dismissCount == 0 && window.closed, "already-dismissed screen wakes without a dismissal or PIN");
+    }
     static String inspect(AccessibilityNodeInfo root) throws Exception {
         ProbeAccessibilityService service = new ProbeAccessibilityService(); service.root = root;
         Method inspect = NativeUnlock.class.getDeclaredMethod("inspect", ProbeAccessibilityService.class, boolean.class);
@@ -177,6 +222,7 @@ public final class NativeUnlockHarness {
         check(success&&twice.swipeCount==2&&PinStore.begins==1,"second bounded reveal only on verified system window");
         service=reset();service.root=new AccessibilityNodeInfo();start(service);Handler.drain();
         check(service.swipeCount==2&&clicks==0&&callbacks==1,"unavailable keypad stops after two reveals without typing");
+        passwordFreeChecks();
         System.out.println("Passed " + checks + " native unlock fixture checks; no device or real credential accessed.");
     }
 }

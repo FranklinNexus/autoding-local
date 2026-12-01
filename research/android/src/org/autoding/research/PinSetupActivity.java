@@ -17,7 +17,8 @@ import java.util.Arrays;
 /** The sole UI for entering a PIN; this activity is not exported. */
 public final class PinSetupActivity extends Activity {
     private EditText first, second;
-    private TextView status, message;
+    private TextView status, message, detail;
+    private Button save, clear;
     @Override public void onCreate(Bundle state) {
         super.onCreate(null);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -26,21 +27,19 @@ public final class PinSetupActivity extends Activity {
         body.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         body.setSaveEnabled(false); setContentView(body);
         TextView heading = new TextView(this); heading.setText("本机解锁 PIN"); heading.setTextSize(24); body.addView(heading);
-        TextView detail = new TextView(this);
-        detail.setText("请输入本机 4–12 位数字 PIN。密文仅保存在此 App 的本机私有空间，供已启用的原生解锁流程使用。重新保存或清除会重置单次尝试保护。");
+        detail = new TextView(this);
         body.addView(detail);
         first = field("输入 PIN"); second = field("再次输入 PIN"); body.addView(first); body.addView(second);
         status = new TextView(this); body.addView(status);
         message = new TextView(this); body.addView(message);
-        Button save = new Button(this); save.setText("加密保存"); body.addView(save); save.setOnClickListener(v -> save());
-        Button clear = new Button(this); clear.setText("清除已保存 PIN"); body.addView(clear);
+        save = new Button(this); save.setText("加密保存"); body.addView(save); save.setOnClickListener(v -> save());
+        clear = new Button(this); clear.setText("清除已保存 PIN"); body.addView(clear);
         clear.setOnClickListener(v -> {
             clearFields();
             try { PinStore.clear(this); message.setText("已清除"); }
             catch (Exception ignored) { message.setText("清除失败，请重试"); }
             refresh();
         });
-        refresh();
     }
     private EditText field(String hint) {
         EditText field = new EditText(this); field.setHint(hint);
@@ -59,6 +58,7 @@ public final class PinSetupActivity extends Activity {
         return value;
     }
     private void save() {
+        if (!Boolean.TRUE.equals(ProbeState.deviceSecure(this))) { clearFields(); refresh(); return; }
         char[] a = chars(first), b = chars(second);
         try {
             if (!PinStore.valid(a)) { message.setText("请输入 4–12 位数字 PIN"); return; }
@@ -67,7 +67,19 @@ public final class PinSetupActivity extends Activity {
         } catch (Exception ignored) { message.setText("保存失败，请重试"); }
         finally { Arrays.fill(a, '\0'); Arrays.fill(b, '\0'); clearFields(); refresh(); }
     }
-    private void refresh() { status.setText(PinStore.isSaved(this) ? "PIN 状态：已保存" : "PIN 状态：未保存"); }
+    @Override protected void onResume() { super.onResume(); refresh(); }
+    private void refresh() {
+        Boolean secure = ProbeState.deviceSecure(this);
+        boolean required = Boolean.TRUE.equals(secure), saved = PinStore.isSaved(this);
+        int inputVisibility = required ? View.VISIBLE : View.GONE;
+        first.setVisibility(inputVisibility); second.setVisibility(inputVisibility); save.setVisibility(inputVisibility);
+        clear.setVisibility(saved ? View.VISIBLE : View.GONE);
+        detail.setText(required ? "请输入本机 4–12 位数字锁屏 PIN。密文仅保存在此 App 的本机私有空间，重新保存或清除会重置单次尝试保护。"
+            : secure == null ? "暂未读到系统锁屏状态。请返回后重试。"
+            : "本机未设置锁屏密码，无需填写 PIN。");
+        status.setVisibility(required || saved ? View.VISIBLE : View.GONE);
+        status.setText(saved ? "PIN 状态：已保存" : "PIN 状态：未保存");
+    }
     private void clearFields() { if (first != null) first.getText().clear(); if (second != null) second.getText().clear(); }
     @Override protected void onSaveInstanceState(Bundle state) { /* Never save input or hierarchy state. */ }
     @Override protected void onPause() { clearFields(); super.onPause(); }

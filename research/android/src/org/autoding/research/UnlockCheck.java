@@ -28,7 +28,7 @@ public final class UnlockCheck extends BroadcastReceiver {
         if(running||OneShotRunner.isActive()||(trial!=null&&"scheduled".equals(trial.optString("status")))||!NativeTrialScheduler.manualTestAllowed(c,now,now+180000))throw new IllegalStateException("near-scheduled-job");
         if(withSite&&!SiteLocationStore.active(c))throw new IllegalStateException("site-check-inactive");
         if(SiteLocationActivity.isChecking())throw new IllegalStateException("trial-already-running");
-        if(ProbeAccessibilityService.active==null||!PinStore.isSaved(c))throw new IllegalStateException("setup-required");
+        if(ProbeAccessibilityService.active==null||!ProbeState.unlockReady(c))throw new IllegalStateException("setup-required");
         AlarmManager alarms=(AlarmManager)c.getSystemService(Context.ALARM_SERVICE);
         if(!alarms.canScheduleExactAlarms())throw new IllegalStateException("exact-alarm-required");
         String id=java.util.UUID.randomUUID().toString();long at=now+60000;
